@@ -16,6 +16,10 @@ jobs:
     if: github.repository == 'zeldrisho/winget-cli'
     # Match the toolset selected by WinGet's upstream Azure pipeline.
     runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, x86]
     timeout-minutes: 120
     env:
       WINGET_SOURCE_ROOT: ${{ github.workspace }}
@@ -46,7 +50,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: winget-vcpkg-x64-release-${{ env.MSBUILD_VERSION }}-${{ hashFiles('src/vcpkg.json', 'src/VcpkgCustomTriplets/**', 'src/VcpkgPortOverlay/**', 'tools/Initialize-Vcpkg.ps1') }}
+          key: winget-vcpkg-${{ matrix.platform }}-release-${{ env.MSBUILD_VERSION }}-${{ hashFiles('src/vcpkg.json', 'src/VcpkgCustomTriplets/**', 'src/VcpkgPortOverlay/**', 'tools/Initialize-Vcpkg.ps1') }}
 
       - name: Restore NuGet and .NET dependencies
         run: |
@@ -63,7 +67,7 @@ jobs:
           }
 
       - name: Restore native dependencies
-        run: .\tools\Initialize-Vcpkg.ps1 -Triplet x64-release
+        run: .\tools\Initialize-Vcpkg.ps1 -Triplet ${{ matrix.platform }}-release
 
       - name: Save vcpkg binary cache
         if: steps.native-cache.outputs.cache-hit != 'true'
@@ -72,13 +76,13 @@ jobs:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
-      - name: Build WinGet x64 Release
+      - name: Build WinGet ${{ matrix.platform }} Release
         id: build
         run: |
           $buildLog = Join-Path $env:RUNNER_TEMP 'winget-msbuild.log'
           $packageDir = Join-Path $env:RUNNER_TEMP 'AppxPackages'
           New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
-          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /nodeReuse:false /verbosity:minimal /fileLogger "/fileLoggerParameters:LogFile=$buildLog;Verbosity=normal;Encoding=UTF-8" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Always /p:AppxBundlePlatforms=x64 "/p:AppxPackageDir=$packageDir"
+          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /nodeReuse:false /verbosity:minimal /fileLogger "/fileLoggerParameters:LogFile=$buildLog;Verbosity=normal;Encoding=UTF-8" /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Always /p:AppxBundlePlatforms=${{ matrix.platform }} "/p:AppxPackageDir=$packageDir"
           $buildExitCode = $LASTEXITCODE
           if ($buildExitCode -ne 0 -and (Test-Path -LiteralPath $buildLog)) {
             $diagnostics = @(Select-String -LiteralPath $buildLog -Pattern 'error [A-Z]+[0-9]+:|fatal error|Build FAILED|Unhandled exception' | Select-Object -First 30 -ExpandProperty Line)
@@ -93,18 +97,18 @@ jobs:
         if: failure() && steps.build.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: winget-msbuild-log
+          name: winget-msbuild-log-${{ matrix.platform }}
           path: ${{ runner.temp }}/winget-msbuild.log
           if-no-files-found: warn
 
       - name: Run archive and tar workflow tests
-        working-directory: src/x64/Release/AppInstallerCLITests
+        working-directory: src/${{ matrix.platform }}/Release/AppInstallerCLITests
         run: |
           .\AppInstallerCLITests.exe '[archive],TarArchiveValidationCannotBeSkipped'
           exit $LASTEXITCODE
 
       - name: Run PowerShell installer type test
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.platform == 'x64' }}
         run: |
           dotnet vstest src\AnyCPU\Release\Microsoft.WinGet.UnitTests\net10.0-windows10.0.26100.0\Microsoft.WinGet.UnitTests.dll '/TestCaseFilter:FullyQualifiedName~TarInstallerTypeMapsToDeploymentEnum'
           exit $LASTEXITCODE
