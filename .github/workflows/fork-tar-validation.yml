@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native-build-and-tests:
     if: github.repository == 'zeldrisho/winget-cli'
@@ -72,7 +76,9 @@ jobs:
         id: build
         run: |
           $buildLog = Join-Path $env:RUNNER_TEMP 'winget-msbuild.log'
-          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /nodeReuse:false /verbosity:minimal /fileLogger "/fileLoggerParameters:LogFile=$buildLog;Verbosity=normal;Encoding=UTF-8" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
+          $packageDir = Join-Path $env:RUNNER_TEMP 'AppxPackages'
+          New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
+          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /nodeReuse:false /verbosity:minimal /fileLogger "/fileLoggerParameters:LogFile=$buildLog;Verbosity=normal;Encoding=UTF-8" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Always /p:AppxBundlePlatforms=x64 "/p:AppxPackageDir=$packageDir"
           $buildExitCode = $LASTEXITCODE
           if ($buildExitCode -ne 0 -and (Test-Path -LiteralPath $buildLog)) {
             $diagnostics = @(Select-String -LiteralPath $buildLog -Pattern 'error [A-Z]+[0-9]+:|fatal error|Build FAILED|Unhandled exception' | Select-Object -First 30 -ExpandProperty Line)
