@@ -69,9 +69,27 @@ jobs:
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
       - name: Build WinGet x64 Release
+        id: build
         run: |
-          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
-          exit $LASTEXITCODE
+          $buildLog = Join-Path $env:RUNNER_TEMP 'winget-msbuild.log'
+          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /nodeReuse:false /verbosity:minimal /fileLogger "/fileLoggerParameters:LogFile=$buildLog;Verbosity=normal;Encoding=UTF-8" /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0 -and (Test-Path -LiteralPath $buildLog)) {
+            $diagnostics = @(Select-String -LiteralPath $buildLog -Pattern 'error [A-Z]+[0-9]+:|fatal error|Build FAILED|Unhandled exception' | Select-Object -First 30 -ExpandProperty Line)
+            if ($diagnostics.Count -eq 0) {
+              $diagnostics = Get-Content -LiteralPath $buildLog -Tail 30
+            }
+            $diagnostics | Write-Output
+          }
+          exit $buildExitCode
+
+      - name: Preserve MSBuild diagnostics
+        if: failure() && steps.build.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winget-msbuild-log
+          path: ${{ runner.temp }}/winget-msbuild.log
+          if-no-files-found: warn
 
       - name: Run archive and tar workflow tests
         working-directory: src/x64/Release/AppInstallerCLITests
