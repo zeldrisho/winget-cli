@@ -486,3 +486,5 @@ USESTDHANDLES
 xattrs
 xkf
 zst
+configfile
+zeldrisho

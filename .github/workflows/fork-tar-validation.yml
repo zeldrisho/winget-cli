@@ -1,0 +1,80 @@
+name: Fork tar validation
+
+on:
+  push:
+    branches: [ci-tar-installer]
+
+permissions:
+  contents: read
+
+jobs:
+  native-build-and-tests:
+    if: github.repository == 'zeldrisho/winget-cli'
+    # Match the toolset selected by WinGet's upstream Azure pipeline.
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    env:
+      WINGET_SOURCE_ROOT: ${{ github.workspace }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Locate Visual Studio MSBuild
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -version '[18.0,19.0)' -latest -products '*' -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.Vcpkg -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2026 with MSBuild, the x64 C++ toolset and vcpkg was not found.' }
+          $msbuild = Join-Path $vs 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          if (-not (Test-Path -LiteralPath $msbuild)) { throw "Missing $msbuild" }
+          "MSBUILD_EXE=$msbuild" >> $env:GITHUB_ENV
+          "MSBUILD_VERSION=$((Get-Item -LiteralPath $msbuild).VersionInfo.FileVersionRaw)" >> $env:GITHUB_ENV
+          $cachePath = Join-Path $env:RUNNER_TEMP 'winget-vcpkg-binaries'
+          New-Item -ItemType Directory -Path $cachePath -Force | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cachePath" >> $env:GITHUB_ENV
+          'VCPKG_BINARY_SOURCES=clear;default,readwrite' >> $env:GITHUB_ENV
+
+      - name: Restore vcpkg binary cache
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: winget-vcpkg-x64-release-${{ env.MSBUILD_VERSION }}-${{ hashFiles('src/vcpkg.json', 'src/VcpkgCustomTriplets/**', 'src/VcpkgPortOverlay/**', 'tools/Initialize-Vcpkg.ps1') }}
+
+      - name: Restore NuGet and .NET dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $config = (Resolve-Path 'src\nuget.config').Path
+          $msbuildPath = Split-Path $env:MSBUILD_EXE
+          nuget restore src\AppInstallerCLI.sln -ConfigFile $config -MSBuildPath $msbuildPath -NonInteractive
+          Get-ChildItem src -Recurse -Filter *.wapproj | ForEach-Object {
+            nuget restore $_.FullName -ConfigFile $config -MSBuildPath $msbuildPath -NonInteractive
+          }
+          Get-ChildItem src -Recurse -Filter *.csproj | ForEach-Object {
+            dotnet restore $_.FullName --configfile $config
+          }
+
+      - name: Restore native dependencies
+        run: .\tools\Initialize-Vcpkg.ps1 -Triplet x64-release
+
+      - name: Save vcpkg binary cache
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Build WinGet x64 Release
+        run: |
+          & $env:MSBUILD_EXE src\AppInstallerCLI.sln /m:2 /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:WingetDisableIncrementalLinkTimeCodeGeneration=true /p:VcpkgManifestInstall=false /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
+          exit $LASTEXITCODE
+
+      - name: Run archive and tar workflow tests
+        working-directory: src/x64/Release/AppInstallerCLITests
+        run: |
+          .\AppInstallerCLITests.exe '[archive],TarArchiveValidationCannotBeSkipped'
+          exit $LASTEXITCODE
